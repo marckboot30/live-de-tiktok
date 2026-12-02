@@ -91,7 +91,7 @@
 // ================= CONFIG =================
 const CONFIG = {
   startWall:     { value: 6, min: 2, max: 30, step: 1 },       // metros do muro no começo
-  floorM:        { value: 1, min: 0.25, max: 5, step: 0.25 },  // metros por andar
+  floorM:        { value: 0.5, min: 0.25, max: 5, step: 0.25 },  // metros por andar
   maxFloorsGift: { value: 30, min: 1, max: 200, step: 1 },     // teto de andares por presente
   bombDiamonds:  { value: 100, min: 1, max: 30000, step: 1 },  // presente a partir disso também solta bomba
   maxBombsGift:  { value: 5, min: 1, max: 30, step: 1 },
@@ -109,6 +109,8 @@ const CONFIG = {
   spawnFactor:   { value: 0.88, min: 0.6, max: 1, step: 0.01 },
   spawnMin:      { value: 0.3, min: 0.1, max: 2, step: 0.02 },
   bossEvery:     { value: 3, min: 1, max: 10, step: 1 },
+  safeGap:       { value: 8, min: 2, max: 40, step: 1 },     // acima dessa distância a horda sobe mais rápido
+  catchUp:       { value: 3, min: 1, max: 20, step: 1 },     // quanto menor, mais rápido ela alcança
 };
 const C = k => CONFIG[k].value;
 // hp em tiros; mass = metros que a pilha sobe quando ele chega no muro
@@ -259,7 +261,10 @@ function onGift(user, nick, giftName, count, diamonds) {
   const p = getPerson(user, nick); if (!p) return;
   putOnField(p); p.active = nowT;
   const n = Math.max(1, Math.floor(+count || 1)), dia = Math.max(1, +diamonds || 1);
-  const floors = Math.min(C("maxFloorsGift"), n * floorsPer(dia));
+  // muro muito à frente da horda: o presente rende menos (o jogo nunca fica seguro demais)
+  const gap = state.wallH + state.blockQ.length * C("floorM") - state.pileH;
+  const factor = gap > C("safeGap") ? Math.max(.2, C("safeGap") / gap) : 1;
+  const floors = Math.max(1, Math.min(C("maxFloorsGift"), Math.round(n * floorsPer(dia) * factor)));
   const bombs = dia >= C("bombDiamonds") ? Math.min(C("maxBombsGift"), n) : 0;
   const s = state;
   if (scene === "play") {
@@ -358,7 +363,8 @@ function update(dt) {
   for (const p of field) { if (p.bubble) { p.bubble.t -= dt; if (p.bubble.t <= 0) p.bubble = null; } if (p.joinT > 0) p.joinT -= dt; if (p.muzzle > 0) p.muzzle -= dt; }
   s.camH += (s.wallH - s.camH) * Math.min(1, dt * 4);
   camY = s.camH * PPM;
-  const zWant = Math.max(.45, Math.min(1, (H - 84 - TOPY) / (camY + 8)));
+  const bottomM = Math.max(0, s.pileH - 3);              // mostra do topo até um pouco abaixo da crista da horda
+  const zWant = Math.max(.45, Math.min(1, (H - 84 - TOPY) / ((s.camH - bottomM) * PPM + 8)));
   camZ += (zWant - camZ) * Math.min(1, dt * 4);
   if (scene !== "play") return;
   s.t += dt;
@@ -444,7 +450,7 @@ function update(dt) {
   for (const z of s.zombies) {
     z.phase += dt * (z.speed / 5); if (z.hit > 0) z.hit -= dt;
     z.x -= z.speed * dt / Math.max(.5, camZ); // longe da câmera anda mais rápido pra não demorar
-    if (z.x <= WALL_R + 2 && z.hp > 0) { z.joined = true; s.pileH += ZTYPES[z.type].mass; addBody(z.type); addBody(rnd() < .5 ? "comum" : z.type); if (z.type === "chefao") { addBody("chefao"); s.shake = .3; } }
+    if (z.x <= WALL_R + 2 && z.hp > 0) { z.joined = true; s.pileH += ZTYPES[z.type].mass * (1 + Math.max(0, s.wallH - s.pileH - C("safeGap")) / C("catchUp")); addBody(z.type); addBody(rnd() < .5 ? "comum" : z.type); if (z.type === "chefao") { addBody("chefao"); s.shake = .3; } }
   }
   for (const z of s.zombies) if (z.hp <= 0 && !z.joined) {
     s.kills++;
@@ -605,12 +611,12 @@ function drawWallLabels(g, s) {
       const [, ya] = toS(0, (j + 1) * fm), [, yb] = toS(0, i * fm), h = yb - ya;
       const label = "@" + p.name + ((j - i + 1) > 1 ? " +" + fmtM((j - i + 1) * C("floorM")) : "");
       const ly = Math.max(ya + 9, Math.min(yb - 9, (ya + yb) / 2));
-      if (h >= 17 && ly > TOPY - 4 && ly < H - 64) { txt(g, clip(g, label, 150, 14), 10, ly, 14, "#f2ead2", "left", 800); nameYs.push(ly); }
+      if (h >= 16 && ly > TOPY - 4 && ly < H - 64) { txt(g, clip(g, label, 150, 14), 10, ly, 14, "#f2ead2", "left", 800); nameYs.push(ly); }
     }
     i = j + 1;
   }
-  const stepM = bandPx * 5 >= 34 ? 5 : bandPx * 10 >= 34 ? 10 : 20;
-  for (let m = stepM; m <= s.wallH; m += stepM) {
+  const pxM = PPM * camZ, stepM = pxM * 5 >= 34 ? 5 : pxM * 10 >= 34 ? 10 : 20;
+  for (let m = stepM; m <= s.wallH + .01; m += stepM) {
     const [, y] = toS(0, m * PPM); if (y > H - 64 || y < TOPY - 4 || nameYs.some(v => Math.abs(v - y) < 16)) continue;
     g.fillStyle = "#e5483b"; g.fillRect(WALL_R * camZ - 8, y - 1, 8, 2);
     txt(g, m + " m", WALL_R * camZ + 4, y, 14, "#ffb3a8", "left", 800);
@@ -905,8 +911,8 @@ function simulate() {
   simT = setInterval(() => {
     const u = FAKE[Math.floor(rnd() * FAKE.length)], user = { uniqueId: u, nickname: u }, r = rnd();
     if (r < .12) onEulerMsg({ type: "WebcastMemberMessage", data: { user } });
-    else if (r < .92) onEulerMsg({ type: "WebcastChatMessage", data: { user, comment: ["bora!", "atira!", "kkkk", "vai vai", "salva a base"][i % 5] } });
-    else if (r < .985) onEulerMsg({ type: "WebcastGiftMessage", data: { user, giftId: 5655, groupId: "t" + i, repeatCount: 3, repeatEnd: 1, giftDetails: { giftName: "Rosa", giftType: 1, diamondCount: 1 } } });
+    else if (r < .97) onEulerMsg({ type: "WebcastChatMessage", data: { user, comment: ["bora!", "atira!", "kkkk", "vai vai", "salva a base"][i % 5] } });
+    else if (r < .995) onEulerMsg({ type: "WebcastGiftMessage", data: { user, giftId: 5655, groupId: "t" + i, repeatCount: 3, repeatEnd: 1, giftDetails: { giftName: "Rosa", giftType: 1, diamondCount: 1 } } });
     else onEulerMsg({ type: "WebcastGiftMessage", data: { user, giftId: 6, groupId: "t" + i, repeatCount: 1, repeatEnd: 1, giftDetails: { giftName: "Leão", giftType: 2, diamondCount: 29999 } } });
     if (++i > 150) { clearInterval(simT); setStatus({ state: "", text: cfg.user ? "Teste acabou. Toque em Live > Conectar." : "Teste acabou" }); }
   }, 350);
