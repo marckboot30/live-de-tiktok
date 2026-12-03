@@ -90,8 +90,8 @@
 "use strict";
 // ================= CONFIG =================
 const CONFIG = {
-  startWall:     { value: 6, min: 2, max: 30, step: 1 },       // metros do muro no começo
-  floorM:        { value: 0.5, min: 0.25, max: 5, step: 0.25 },  // metros por andar
+  startWall:     { value: 2, min: 1, max: 30, step: 1 },       // metros do muro no começo
+  floorM:        { value: 1, min: 0.25, max: 5, step: 0.25 },  // metros por andar
   maxFloorsGift: { value: 30, min: 1, max: 200, step: 1 },     // teto de andares por presente
   bombDiamonds:  { value: 100, min: 1, max: 30000, step: 1 },  // presente a partir disso também solta bomba
   maxBombsGift:  { value: 5, min: 1, max: 30, step: 1 },
@@ -261,10 +261,8 @@ function onGift(user, nick, giftName, count, diamonds) {
   const p = getPerson(user, nick); if (!p) return;
   putOnField(p); p.active = nowT;
   const n = Math.max(1, Math.floor(+count || 1)), dia = Math.max(1, +diamonds || 1);
-  // muro muito à frente da horda: o presente rende menos (o jogo nunca fica seguro demais)
-  const gap = state.wallH + state.blockQ.length * C("floorM") - state.pileH;
-  const factor = gap > C("safeGap") ? Math.max(.2, C("safeGap") / gap) : 1;
-  const floors = Math.max(1, Math.min(C("maxFloorsGift"), Math.round(n * floorsPer(dia) * factor)));
+  // cada unidade: 1 moeda (Rosa) = 1 m, 10+ moedas = 2 m, 100+ = 3 m, 1.000+ = 4 m, 10.000+ = 5 m
+  const floors = Math.max(1, Math.min(C("maxFloorsGift"), n * floorsPer(dia)));
   const bombs = dia >= C("bombDiamonds") ? Math.min(C("maxBombsGift"), n) : 0;
   const s = state;
   if (scene === "play") {
@@ -311,7 +309,7 @@ function spawnZombie(type) {
   const T = ZTYPES[type];
   const hp = type === "chefao" ? T.hp + state.wave * 2 : T.hp;
   state.zombies.push({ type, x: viewW() + 20 + rr(0, 30), hp, maxHp: hp, incoming: 0, speed: T.speed * rr(.9, 1.1),
-    phase: rnd() * 6, hit: 0, lastBy: null, climb: 0 });
+    phase: rnd() * 6, hit: 0, lastBy: null, climb: 0, vr: Math.floor(rnd() * 5) });
 }
 function waveType() {
   const w = state.wave, r = rnd();
@@ -336,7 +334,7 @@ function shootFrom(x, y, owner) {
 }
 function addBody(type) {
   const x = WALL_R + 3 + rr(0, Math.min(SLOPE * state.pileH, 70));
-  state.body.push({ type, x, y: Math.max(2, surface(x) - rr(2, 9)), rot: rr(-1.2, 1.2), flip: rnd() < .5 });
+  state.body.push({ type, x, y: Math.max(2, surface(x) - rr(2, 9)), rot: rr(-1.2, 1.2), flip: rnd() < .5, vr: Math.floor(rnd() * 5) });
   if (state.body.length > 600) state.body.splice(0, state.body.length - 600);
 }
 function cutPile(m, owner) {
@@ -472,70 +470,125 @@ function update(dt) {
 }
 
 // ================= DESENHO =================
-// zumbis vistos de lado, olhando pra esquerda (pro muro)
-function drawZombie(g, type, x, y, phase, hit, sc, climbing) {
-  g.save(); g.translate(x, y); g.scale(-(sc || 1), sc || 1); // desenhado virado pra direita e espelhado
-  const skin = hit > 0 ? "#ffffff" : null, step = Math.sin(phase);
-  g.lineWidth = 1.4; g.strokeStyle = "#0d120c"; g.lineJoin = "round";
+function shade(hex, f) {
+  const n = parseInt(hex.slice(1), 16), c = v => Math.max(0, Math.min(255, Math.round(v * f)));
+  return "#" + ((c(n >> 16) << 16) | (c((n >> 8) & 255) << 8) | c(n & 255)).toString(16).padStart(6, "0");
+}
+const ZSHIRTS = ["#5b6b3a", "#6b4a3a", "#3e5a6b", "#6b5f3a", "#5a3e5e"];
+const ZSKINS = ["#8fae6a", "#9bb07a", "#7f9f63", "#a3b58a", "#88a46e"];
+// zumbis vistos de lado, desenhados olhando pra direita e espelhados (andam pra esquerda, pro muro)
+function drawZombie(g, type, x, y, phase, hit, sc, climbing, vr) {
+  vr = vr || 0;
+  g.save(); g.translate(x, y); g.scale(-(sc || 1), sc || 1);
   if (climbing) g.rotate(-.5);
+  const W_ = hit > 0, step = Math.sin(phase), bob = Math.abs(Math.cos(phase)) * .8;
+  const skin = W_ ? "#ffffff" : ZSKINS[vr % 5], skinD = W_ ? "#dddddd" : shade(ZSKINS[vr % 5], .72);
+  const shirt = W_ ? "#ffffff" : ZSHIRTS[vr % 5], shirtD = W_ ? "#dddddd" : shade(ZSHIRTS[vr % 5], .7);
+  g.lineWidth = 1.2; g.strokeStyle = "#0a0e09"; g.lineJoin = "round"; g.lineCap = "round";
+  g.fillStyle = "rgba(0,0,0,.3)"; g.beginPath(); g.ellipse(0, 0, type === "chefao" ? 18 : type === "gordao" ? 12 : 8, 2, 0, 0, 7); g.fill();
+  const leg = (x0, dx, col, len) => { g.fillStyle = col; g.beginPath(); g.moveTo(x0 - 1.8, -len); g.lineTo(x0 + dx - 1.6, -1.5); g.lineTo(x0 + dx + 1.8, -1.5); g.lineTo(x0 + 1.8, -len); g.closePath(); g.fill(); g.stroke();
+    g.fillStyle = "#2a2018"; g.beginPath(); g.moveTo(x0 + dx - 2, -2.5); g.lineTo(x0 + dx + 3.5, -2.5); g.lineTo(x0 + dx + 3.5, 0); g.lineTo(x0 + dx - 2, 0); g.closePath(); g.fill(); g.stroke(); };
   if (type === "comum") {
-    g.fillStyle = skin || "#3d4a2a"; // pernas
-    g.beginPath(); g.moveTo(-2, -10); g.lineTo(-4 + step * 3, 0); g.lineTo(-1 + step * 3, 0); g.lineTo(1, -10); g.fill(); g.stroke();
-    g.beginPath(); g.moveTo(1, -10); g.lineTo(2 - step * 3, 0); g.lineTo(5 - step * 3, 0); g.lineTo(4, -10); g.fill(); g.stroke();
-    g.fillStyle = skin || "#4d5d33"; // tronco curvado e rasgado
-    g.beginPath(); g.moveTo(-4, -10); g.lineTo(-3, -19); g.lineTo(4, -21); g.lineTo(6, -12); g.lineTo(2, -9); g.lineTo(-1, -11); g.closePath(); g.fill(); g.stroke();
-    g.fillStyle = skin || "#8fae6a"; // braços pra frente
-    g.beginPath(); g.rect(2, -19 + step, 11, 3); g.fill(); g.stroke();
-    g.beginPath(); g.moveTo(5, -24); g.lineTo(10, -23); g.lineTo(10, -18); g.lineTo(5, -18); g.closePath(); g.fill(); g.stroke(); // cabeça quadrada caída
-    g.fillStyle = "#ff3b2a"; g.fillRect(8, -22, 1.6, 1.6);
+    g.translate(0, -bob);
+    leg(-1, -step * 3.5, W_ ? "#fff" : "#3a3a40", 13);
+    // braço de trás estendido
+    g.fillStyle = skinD; g.beginPath(); g.moveTo(1, -22); g.lineTo(14, -21 + step); g.lineTo(14, -18 + step); g.lineTo(1, -19); g.closePath(); g.fill(); g.stroke();
+    leg(2, step * 3.5, W_ ? "#fff" : "#4a4a52", 13);
+    // camisa rasgada, curvada pra frente
+    g.fillStyle = shirt; g.beginPath(); g.moveTo(-4, -12); g.lineTo(-4.5, -21); g.quadraticCurveTo(1, -26, 6, -23); g.lineTo(5.5, -12); g.lineTo(3, -13.5); g.lineTo(1, -11.5); g.lineTo(-1, -13); g.closePath(); g.fill(); g.stroke();
+    g.fillStyle = shirtD; g.beginPath(); g.moveTo(-4.3, -21); g.lineTo(-1, -20); g.lineTo(-3.8, -14); g.closePath(); g.fill();
+    if (!W_) { g.fillStyle = "#6e1a12"; g.beginPath(); g.ellipse(2.5, -17, 2.2, 1.6, .4, 0, 7); g.fill(); }
+    g.fillStyle = skinD; g.fillRect(-1.5, -16.5, 3, .9); g.fillRect(-1.5, -14.8, 3, .9); // costelas aparecendo
+    // cabeça caída pra frente
+    g.fillStyle = skin; g.beginPath(); g.moveTo(3, -24); g.quadraticCurveTo(3, -31, 8.5, -30.5); g.quadraticCurveTo(12, -29, 11.5, -25); g.lineTo(9.5, -22.5); g.lineTo(5, -22.5); g.closePath(); g.fill(); g.stroke();
+    g.fillStyle = skinD; g.beginPath(); g.ellipse(5.5, -28, 1.8, 1.3, 0, 0, 7); g.fill();
+    g.fillStyle = "#1a0c08"; g.beginPath(); g.moveTo(8.5, -24.5); g.lineTo(11.5, -25); g.lineTo(10.5, -22.8); g.closePath(); g.fill(); // boca aberta
+    g.fillStyle = "#ff3b2a"; g.fillRect(9, -28.2, 1.8, 1.6);
+    g.strokeStyle = "#2c3a22"; g.beginPath(); g.moveTo(4, -29.5); g.lineTo(3, -31.5); g.moveTo(6, -30.5); g.lineTo(5.8, -32.5); g.stroke(); g.strokeStyle = "#0a0e09";
+    // braço da frente estendido com mão
+    g.fillStyle = skin; g.beginPath(); g.moveTo(2, -21); g.lineTo(15, -19.5 - step); g.lineTo(15, -16.5 - step); g.lineTo(2, -18); g.closePath(); g.fill(); g.stroke();
+    g.beginPath(); g.moveTo(15, -20 - step); g.lineTo(18, -19 - step); g.lineTo(17.5, -16.5 - step); g.lineTo(15, -16.5 - step); g.fill(); g.stroke();
   } else if (type === "corredor") {
-    g.rotate(.35);
-    g.fillStyle = skin || "#2b3f4c";
-    g.beginPath(); g.moveTo(-1, -9); g.lineTo(-7 + step * 5, 0); g.lineTo(-4 + step * 5, 0); g.lineTo(2, -9); g.fill(); g.stroke();
-    g.beginPath(); g.moveTo(1, -9); g.lineTo(5 - step * 5, -1); g.lineTo(8 - step * 5, -1); g.lineTo(3, -9); g.fill(); g.stroke();
-    g.fillStyle = skin || "#35576b"; g.beginPath(); g.moveTo(-3, -9); g.lineTo(-1, -18); g.lineTo(4, -18); g.lineTo(4, -9); g.closePath(); g.fill(); g.stroke();
-    g.fillStyle = skin || "#a9c08a"; g.beginPath(); g.moveTo(0, -16); g.lineTo(-9, -12 + step * 2); g.lineTo(-8, -10 + step * 2); g.lineTo(1, -14); g.closePath(); g.fill(); g.stroke(); // braço pra trás
-    g.fillStyle = skin || "#b8cf98"; g.beginPath(); g.moveTo(2, -22); g.lineTo(7, -21); g.lineTo(7, -17); g.lineTo(2, -17); g.closePath(); g.fill(); g.stroke();
-    g.fillStyle = "#ffe14a"; g.fillRect(5, -20.5, 1.6, 1.4);
-    g.fillStyle = "rgba(200,220,180,.3)"; for (let i = 0; i < 3; i++) g.fillRect(-18 - i * 4, -16 + i * 4, 7, 1.4);
+    g.rotate(.32);
+    leg(-1, -step * 6, W_ ? "#fff" : "#2a2a30", 11);
+    g.fillStyle = skinD; g.beginPath(); g.moveTo(0, -18); g.lineTo(-11, -13 + step * 2); g.lineTo(-10, -10.5 + step * 2); g.lineTo(1, -15); g.closePath(); g.fill(); g.stroke();
+    leg(1.5, step * 6, W_ ? "#fff" : "#383840", 11);
+    const hood = W_ ? "#fff" : ["#35576b", "#6b3535", "#3e3e3e", "#355b3e", "#5b4a35"][vr % 5];
+    g.fillStyle = hood; g.beginPath(); g.moveTo(-3.5, -10); g.lineTo(-3, -20); g.quadraticCurveTo(2, -23, 5, -20); g.lineTo(4.5, -10); g.closePath(); g.fill(); g.stroke();
+    g.fillStyle = shade(hood, .7); g.fillRect(-3, -12, 7.5, 2);
+    g.fillStyle = hood; g.beginPath(); g.moveTo(-1, -21); g.quadraticCurveTo(1, -30, 8, -28); g.lineTo(9, -22); g.lineTo(2, -20); g.closePath(); g.fill(); g.stroke(); // capuz
+    g.fillStyle = skin; g.beginPath(); g.moveTo(3.5, -27); g.lineTo(9, -26.5); g.lineTo(9.5, -22); g.lineTo(4, -22); g.closePath(); g.fill(); g.stroke();
+    g.fillStyle = "#ffe14a"; g.fillRect(6.8, -25.6, 1.8, 1.5);
+    g.fillStyle = "#1a0c08"; g.fillRect(7.5, -23.3, 2, 1.1);
+    g.fillStyle = skin; g.beginPath(); g.moveTo(1, -17); g.lineTo(-9, -10 - step * 2); g.lineTo(-8, -8 - step * 2); g.lineTo(2, -14.5); g.closePath(); g.fill(); g.stroke();
+    g.strokeStyle = "rgba(200,220,180,.35)"; for (let i = 0; i < 3; i++) { g.beginPath(); g.moveTo(-14 - i * 4, -20 + i * 5); g.lineTo(-22 - i * 4, -20 + i * 5); g.stroke(); }
   } else if (type === "gordao") {
-    g.fillStyle = skin || "#4b5530";
-    g.fillRect(-6, -8, 5, 8); g.strokeRect(-6, -8, 5, 8); g.fillRect(2, -8, 5, 8); g.strokeRect(2, -8, 5, 8);
-    g.fillStyle = skin || "#5f6b3a"; g.beginPath(); g.ellipse(0, -15, 11, 10 + step * .4, 0, 0, 7); g.fill(); g.stroke();
-    g.fillStyle = skin || "#9aa86a"; g.beginPath(); g.ellipse(5, -13, 6, 7, 0, 0, 7); g.fill();
-    g.strokeStyle = "#4a3a24"; g.lineWidth = 1; for (let i = 0; i < 3; i++) { g.beginPath(); g.moveTo(3, -17 + i * 4); g.lineTo(8, -16 + i * 4); g.stroke(); }
-    g.strokeStyle = "#0d120c"; g.lineWidth = 1.4;
-    g.fillStyle = skin || "#86945a"; g.beginPath(); g.moveTo(3, -28); g.lineTo(9, -27); g.lineTo(9, -22); g.lineTo(3, -22); g.closePath(); g.fill(); g.stroke();
-    g.fillStyle = "#ff3b2a"; g.fillRect(6.5, -26, 1.6, 1.6);
-    g.fillStyle = skin || "#6f7d45"; g.beginPath(); g.ellipse(9, -14 + step, 4, 2.5, .3, 0, 7); g.fill(); g.stroke();
+    g.translate(0, -bob * .5);
+    leg(-4, -step * 2, W_ ? "#fff" : "#3a3530", 9); leg(4, step * 2, W_ ? "#fff" : "#4a453e", 9);
+    g.fillStyle = skin; g.beginPath(); g.ellipse(0, -19, 13, 12, 0, 0, 7); g.fill(); g.stroke(); // corpo
+    g.fillStyle = W_ ? "#fff" : "#d8d0b8"; g.beginPath(); g.moveTo(-11, -25); g.quadraticCurveTo(0, -33, 9, -26); g.lineTo(11, -18); g.quadraticCurveTo(0, -12, -11, -17); g.closePath(); g.fill(); g.stroke(); // regata
+    if (!W_) { g.fillStyle = "rgba(120,90,40,.5)"; g.beginPath(); g.ellipse(-3, -21, 3, 2, 0, 0, 7); g.fill(); g.fillStyle = "#6e1a12"; g.beginPath(); g.ellipse(4, -23, 2.5, 1.5, .3, 0, 7); g.fill(); }
+    g.fillStyle = skin; g.beginPath(); g.ellipse(6, -15, 7, 6, 0, 0, 7); g.fill(); g.stroke(); // barriga
+    g.strokeStyle = "#4a3a24"; g.lineWidth = .9; g.beginPath(); g.moveTo(3, -19); g.lineTo(6, -12); for (let i = 0; i < 4; i++) { g.moveTo(3 + i * .8, -18 + i * 1.8); g.lineTo(6.5 + i * .8, -18.5 + i * 1.8); } g.stroke();
+    g.strokeStyle = "#0a0e09"; g.lineWidth = 1.2;
+    g.fillStyle = skin; g.beginPath(); g.ellipse(9, -29.5, 5, 4.8, 0, 0, 7); g.fill(); g.stroke(); // cabeça pequena
+    g.fillStyle = "#ff3b2a"; g.fillRect(11, -31.5, 1.6, 1.6);
+    g.fillStyle = "#1a0c08"; g.fillRect(11, -28, 3, 1.2);
+    g.strokeStyle = "rgba(170,210,140,.8)"; g.beginPath(); g.moveTo(13, -27); g.lineTo(13.4, -24 + step); g.stroke(); g.strokeStyle = "#0a0e09"; // baba
+    g.fillStyle = skinD; g.beginPath(); g.ellipse(10, -22 + step, 5, 3, .3, 0, 7); g.fill(); g.stroke(); // bracinho
   } else if (type === "chefao") {
-    g.fillStyle = "rgba(255,60,30,.13)"; g.beginPath(); g.ellipse(0, -22, 26, 28, 0, 0, 7); g.fill();
-    g.fillStyle = skin || "#4a1a18";
-    g.beginPath(); g.moveTo(-8, -16); g.lineTo(-11 + step * 4, 0); g.lineTo(-4 + step * 4, 0); g.lineTo(-2, -16); g.fill(); g.stroke();
-    g.beginPath(); g.moveTo(2, -16); g.lineTo(3 - step * 4, 0); g.lineTo(10 - step * 4, 0); g.lineTo(8, -16); g.fill(); g.stroke();
-    g.fillStyle = skin || "#5a1f1c"; g.beginPath(); // tronco hexagonal enorme
-    g.moveTo(-12, -16); g.lineTo(-14, -32); g.lineTo(-4, -42); g.lineTo(10, -40); g.lineTo(14, -28); g.lineTo(10, -15); g.closePath(); g.fill(); g.stroke();
-    g.fillStyle = "#e9dfc6"; for (let i = 0; i < 4; i++) { const bx = -12 + i * 6; g.beginPath(); g.moveTo(bx, -38 + i); g.lineTo(bx + 2, -48 + i); g.lineTo(bx + 5, -38 + i); g.closePath(); g.fill(); g.stroke(); }
-    g.fillStyle = skin || "#7b2f2a"; g.beginPath(); g.moveTo(6, -36); g.lineTo(24, -30 + step * 2); g.lineTo(24, -25 + step * 2); g.lineTo(6, -28); g.closePath(); g.fill(); g.stroke();
-    g.fillStyle = "#e9dfc6"; for (let i = 0; i < 3; i++) { g.beginPath(); g.moveTo(24, -30 + i * 2.5 + step * 2); g.lineTo(31, -30 + i * 3 + step * 2); g.lineTo(24, -28 + i * 2.5 + step * 2); g.closePath(); g.fill(); }
-    g.fillStyle = skin || "#8c3a30"; g.beginPath(); g.moveTo(4, -46); g.lineTo(14, -44); g.lineTo(15, -37); g.lineTo(5, -37); g.closePath(); g.fill(); g.stroke();
-    g.fillStyle = "#ffe14a"; g.shadowColor = "#ffb000"; g.shadowBlur = 6; g.fillRect(11, -43, 2.6, 2); g.shadowBlur = 0;
+    g.fillStyle = "rgba(255,60,30,.14)"; g.beginPath(); g.ellipse(0, -26, 28, 30, 0, 0, 7); g.fill();
+    const mus = W_ ? "#fff" : "#7b2f2a", musD = W_ ? "#ddd" : "#4a1a18";
+    leg(-6, -step * 4, musD, 18); leg(6, step * 4, W_ ? "#fff" : "#5a201c", 18);
+    g.fillStyle = musD; g.beginPath(); g.moveTo(-4, -40); g.lineTo(18, -32 + step * 2); g.lineTo(19, -27 + step * 2); g.lineTo(-3, -34); g.closePath(); g.fill(); g.stroke(); // braço de trás
+    g.fillStyle = mus; g.beginPath(); g.moveTo(-13, -17); g.lineTo(-16, -34); g.quadraticCurveTo(-6, -50, 11, -44); g.lineTo(15, -30); g.lineTo(10, -16); g.closePath(); g.fill(); g.stroke(); // tronco
+    g.fillStyle = musD; g.beginPath(); g.moveTo(-15, -33); g.lineTo(-7, -30); g.lineTo(-12, -18); g.closePath(); g.fill();
+    g.strokeStyle = "#3a1010"; g.beginPath(); g.moveTo(-2, -38); g.lineTo(3, -22); g.moveTo(4, -40); g.lineTo(8, -26); g.stroke(); g.strokeStyle = "#0a0e09"; // cortes
+    g.fillStyle = "#e9dfc6"; for (let i = 0; i < 5; i++) { const bx = -14 + i * 5; g.beginPath(); g.moveTo(bx, -43 + i * 1.2); g.lineTo(bx + 1.5, -53 + i); g.lineTo(bx + 4, -43 + i * 1.2); g.closePath(); g.fill(); g.stroke(); } // espinhos da coluna
+    g.fillStyle = W_ ? "#fff" : "#8c3a30"; g.beginPath(); g.moveTo(6, -50); g.quadraticCurveTo(14, -53, 17, -47); g.lineTo(17, -41); g.lineTo(7, -40); g.closePath(); g.fill(); g.stroke(); // cabeça
+    g.fillStyle = "#e9dfc6"; g.beginPath(); g.moveTo(9, -50); g.lineTo(7, -57); g.lineTo(12, -51); g.closePath(); g.fill(); g.stroke(); // chifre
+    g.fillStyle = "#1a0606"; g.beginPath(); g.moveTo(12, -43); g.lineTo(18, -43); g.lineTo(17, -40); g.lineTo(12, -40.5); g.closePath(); g.fill();
+    g.fillStyle = "#e9dfc6"; for (let i = 0; i < 3; i++) g.fillRect(12.5 + i * 1.8, -43, 1, 1.4);
+    g.fillStyle = "#ffe14a"; g.shadowColor = "#ffb000"; g.shadowBlur = 6; g.fillRect(13, -48, 3, 2.2); g.shadowBlur = 0;
+    g.fillStyle = mus; g.beginPath(); g.moveTo(2, -39); g.lineTo(24, -31 - step * 2); g.lineTo(25, -25 - step * 2); g.lineTo(3, -32); g.closePath(); g.fill(); g.stroke(); // braço da frente
+    g.fillStyle = "#e9dfc6"; for (let i = 0; i < 3; i++) { g.beginPath(); g.moveTo(24, -31 + i * 2.2 - step * 2); g.lineTo(31, -31 + i * 3 - step * 2); g.lineTo(24, -29 + i * 2.2 - step * 2); g.closePath(); g.fill(); g.stroke(); }
   }
   g.restore();
 }
-// sobrevivente de lado, olhando pro lado da horda (direita)
+// sobrevivente de lado, olhando pra horda (direita)
 function drawSurvivor(g, x, y, aim, color, muzzle, sc) {
   g.save(); g.translate(x, y); g.scale(sc, sc);
-  g.lineWidth = 1.3; g.strokeStyle = "#0b0d0a"; g.lineJoin = "round";
-  g.fillStyle = "#2a2e2a"; g.fillRect(-3, -8, 2.6, 8); g.strokeRect(-3, -8, 2.6, 8); g.fillRect(0.5, -8, 2.6, 8); g.strokeRect(0.5, -8, 2.6, 8);
-  g.fillStyle = "#6b4a2a"; rrect(g, -7, -17, 4, 8, 1.5); g.fill(); g.stroke(); // mochila
-  g.fillStyle = color; g.beginPath(); g.moveTo(-4, -8); g.lineTo(-4, -18); g.lineTo(4, -18); g.lineTo(5, -8); g.closePath(); g.fill(); g.stroke();
-  g.fillStyle = "#c8945e"; g.beginPath(); g.ellipse(0.5, -21.5, 3.6, 3.6, 0, 0, 7); g.fill(); g.stroke();
-  g.fillStyle = "#2f3b2a"; g.beginPath(); g.moveTo(-3.5, -23); g.lineTo(4, -25.5); g.lineTo(7, -23); g.closePath(); g.fill(); g.stroke(); // boné
-  g.save(); g.translate(1, -14); g.rotate(Math.max(-1.2, Math.min(1.2, aim)));
-  g.fillStyle = "#2b2f33"; g.fillRect(0, -1.5, 13, 3); g.strokeRect(0, -1.5, 13, 3);
-  g.fillStyle = "#c8945e"; g.fillRect(4, 0, 3, 2.5);
-  if (muzzle > 0) { g.fillStyle = "#ffe08a"; g.beginPath(); g.moveTo(13, 0); g.lineTo(21, -4); g.lineTo(19, 0); g.lineTo(21, 4); g.closePath(); g.fill(); }
+  const dark = shade(color, .66), light = shade(color, 1.2);
+  g.lineWidth = 1.1; g.strokeStyle = "#0a0c0a"; g.lineJoin = "round";
+  g.fillStyle = "rgba(0,0,0,.35)"; g.beginPath(); g.ellipse(0, 0, 7, 1.6, 0, 0, 7); g.fill();
+  g.fillStyle = "#26334a"; g.beginPath(); g.moveTo(-3.6, -11); g.lineTo(-4.2, -2.4); g.lineTo(-1.2, -2.4); g.lineTo(-.4, -11); g.closePath(); g.fill(); g.stroke(); // perna de trás
+  g.fillStyle = "#3a2618"; rrect(g, -5.2, -2.6, 5, 2.6, 1); g.fill(); g.stroke();
+  g.fillStyle = "#33456a"; g.beginPath(); g.moveTo(-.2, -11); g.lineTo(.8, -2.4); g.lineTo(3.8, -2.4); g.lineTo(3.4, -11); g.closePath(); g.fill(); g.stroke(); // perna da frente
+  g.fillStyle = "#4a3020"; rrect(g, .4, -2.6, 5.6, 2.6, 1); g.fill(); g.stroke();
+  g.fillStyle = "#5d4026"; rrect(g, -9, -21.5, 5.6, 10.5, 2); g.fill(); g.stroke(); // mochila
+  g.fillStyle = "#7a5636"; g.fillRect(-8.4, -19.5, 4.4, 2); g.fillStyle = "#3f6b3a"; g.fillRect(-8.6, -13.6, 4.8, 2.2); // saco de dormir
+  g.fillStyle = color; g.beginPath(); g.moveTo(-4.6, -10.5); g.lineTo(-5, -21); g.quadraticCurveTo(0, -23.6, 4.6, -21); g.lineTo(5.1, -10.5); g.closePath(); g.fill(); g.stroke(); // jaqueta
+  g.fillStyle = dark; g.beginPath(); g.moveTo(-4.9, -20.5); g.lineTo(-1.5, -20); g.lineTo(-4.4, -11); g.closePath(); g.fill();
+  g.fillStyle = light; g.fillRect(2.2, -20.6, 1.1, 8);
+  g.fillStyle = "#2a2016"; g.fillRect(-4.6, -12.4, 9.7, 1.5); g.fillStyle = "#c9a64a"; g.fillRect(.6, -12.4, 1.6, 1.5); // cinto
+  g.strokeStyle = "#3a2a1a"; g.lineWidth = 1.3; g.beginPath(); g.moveTo(-3.8, -21.6); g.lineTo(-.6, -12.5); g.stroke(); g.strokeStyle = "#0a0c0a"; g.lineWidth = 1.1;
+  g.fillStyle = "#d4a373"; g.fillRect(-.8, -23.5, 3, 2); // pescoço
+  g.fillStyle = "#d4a373"; g.beginPath(); g.ellipse(.9, -26.6, 4.3, 4.5, 0, 0, 7); g.fill(); g.stroke(); // cabeça
+  g.fillStyle = "#3b2a1e"; g.beginPath(); g.moveTo(-3.4, -28); g.quadraticCurveTo(-4.6, -25, -2.6, -23.6); g.lineTo(-1.6, -26.5); g.closePath(); g.fill(); // cabelo
+  g.fillStyle = "#1a1a1a"; g.fillRect(3.2, -27.6, 1.3, 1.6); // olho
+  g.fillStyle = "#b9855a"; g.fillRect(4.8, -26.2, 1, 1.4); // nariz
+  g.fillStyle = "#8a5a3a"; g.fillRect(3, -24.2, 2, .7); // boca
+  g.fillStyle = dark; g.beginPath(); g.moveTo(-3.8, -28); g.quadraticCurveTo(.6, -33.5, 5.2, -28.4); g.closePath(); g.fill(); g.stroke(); // boné
+  g.fillStyle = shade(color, .45); g.beginPath(); g.moveTo(3.4, -28.6); g.lineTo(8.8, -27.7); g.lineTo(4, -27); g.closePath(); g.fill(); g.stroke();
+  g.save(); g.translate(.5, -18.5); g.rotate(Math.max(-1.1, Math.min(1.1, aim)));
+  g.fillStyle = dark; g.beginPath(); g.moveTo(-2, -1.5); g.lineTo(5, .5); g.lineTo(5, 3); g.lineTo(-2, 1.5); g.closePath(); g.fill(); g.stroke(); // braço de trás
+  g.fillStyle = "#6b4426"; g.beginPath(); g.moveTo(-3, -1); g.lineTo(3, -1.6); g.lineTo(3, 1.8); g.lineTo(-3, 2.6); g.closePath(); g.fill(); g.stroke(); // coronha
+  g.fillStyle = "#2b2f33"; g.fillRect(3, -1.8, 9, 3.4); g.strokeRect(3, -1.8, 9, 3.4); // corpo do rifle
+  g.fillStyle = "#1c1f22"; g.fillRect(12, -1, 7, 1.8); g.fillRect(7, 1.6, 2.4, 3.6); // cano e pente
+  g.fillStyle = "#555b61"; g.fillRect(6, -3, 4, 1.2); // mira
+  g.fillStyle = color; g.beginPath(); g.moveTo(-1, -2); g.lineTo(9, -.5); g.lineTo(9, 2.2); g.lineTo(-1, 1.6); g.closePath(); g.fill(); g.stroke(); // braço da frente
+  g.fillStyle = "#d4a373"; g.fillRect(9, -.8, 2.6, 2.6); g.fillRect(3.5, .8, 2.4, 2.4); // mãos
+  if (muzzle > 0) { g.fillStyle = "#ffe08a"; g.beginPath(); g.moveTo(19, 0); g.lineTo(27, -4.5); g.lineTo(24.5, 0); g.lineTo(27, 4.5); g.closePath(); g.fill(); g.fillStyle = "#fff6d0"; g.fillRect(19, -.8, 4, 1.6); }
   g.restore();
   g.restore();
 }
@@ -630,14 +683,14 @@ function drawPile(g, s, t) {
   for (const b of s.body) {
     const y = SY(b.y);
     g.save(); g.translate(b.x, y); g.rotate(b.rot); g.globalAlpha = b.y < pp - 30 ? .7 : 1;
-    drawZombie(g, b.type, 0, 10, b.x, 0, (b.type === "chefao" ? .55 : .8) * spriteK(), false);
+    drawZombie(g, b.type, 0, 10, b.x, 0, (b.type === "chefao" ? .55 : .8) * spriteK(), false, b.vr);
     g.restore();
   }
   g.globalAlpha = 1;
   // zumbis da frente escalando (animação viva na crista)
   if (s.pileH > .3) for (let i = 0; i < 3; i++) {
     const x = WALL_R + 6 + i * 10, y = SY(surface(x)) + 4;
-    drawZombie(g, "comum", x, y, t * 6 + i, 0, .9 * spriteK(), true);
+    drawZombie(g, "comum", x, y, t * 6 + i, 0, .9 * spriteK(), true, i + 1);
   }
 }
 function drawHUD(g, s) {
@@ -682,7 +735,7 @@ function drawTitle(g, t) {
   const lines = [
     ["Quem entra na live sobe no muro.", "#e9e4d4"],
     ["Cada comentário = um tiro na horda.", "#bfe39a"],
-    ["Cada presente = o muro sobe com seu nome.", "#ffc07a"],
+    ["Rosa = +1 m no muro. Presente maior sobe mais.", "#ffc07a"],
     ["Presente caro ainda solta bomba!", "#ffc07a"],
     ["Se a horda passar o muro, acabou.", "#cfd8c8"],
   ];
@@ -712,7 +765,7 @@ function drawFigures(g, t) {
   g.drawImage(sky, 0, 0, W, H); overlay(g, .4);
   txt(g, "FIGURAS", 180, 34, 22, "#fff", "center", 900);
   const list = [["comum", 60, 150], ["corredor", 150, 150], ["gordao", 250, 150], ["chefao", 90, 300]];
-  for (const [type, x, y] of list) { drawZombie(g, type, x, y, t * 4, 0, 1.6, false); txt(g, ZTYPES[type].name, x, y + 22, 15, "#e9e4d4", "center", 800); }
+  for (const [type, x, y] of list) { drawZombie(g, type, x, y, t * 4, 0, 1.6, false, 0); txt(g, ZTYPES[type].name, x, y + 22, 15, "#e9e4d4", "center", 800); }
   for (let i = 0; i < 3; i++) drawSurvivor(g, 200 + i * 40, 300, 0, JACKETS[[0, 1, 3][i]], 0, 1.6);
   txt(g, "Sobreviventes", 240, 322, 15, "#e9e4d4", "center", 800);
   drawTurret(g, 80, 440, -.3, 0); txt(g, "Torre do muro", 80, 462, 15, "#e9e4d4", "center", 800);
@@ -732,13 +785,13 @@ function render(now) {
   if (visLow() <= 0) { ctx.fillStyle = "#151a12"; ctx.fillRect(0, 0, viewW(), H / camZ); ctx.fillStyle = "#23301f"; ctx.fillRect(0, 0, viewW(), 3); }
   drawWall(ctx, s);
   drawPile(ctx, s, t);
-  for (const z of s.zombies) { const [x, wy] = zPos(z); const y = SY(wy); drawZombie(ctx, z.type, x, y, z.phase, z.hit, spriteK(), false);
-    if (z.maxHp > 1 && z.hp < z.maxHp) { const w = z.type === "chefao" ? 40 : 22, hy = y - ZTYPES[z.type].h - 8; ctx.fillStyle = "rgba(0,0,0,.6)"; ctx.fillRect(x - w / 2 - 1, hy - 1, w + 2, 6); ctx.fillStyle = z.type === "chefao" ? "#ff5a3a" : "#c9d36a"; ctx.fillRect(x - w / 2, hy, w * Math.max(0, z.hp / z.maxHp), 4); } }
+  for (const z of s.zombies) { const [x, wy] = zPos(z); const y = SY(wy); drawZombie(ctx, z.type, x, y, z.phase, z.hit, spriteK() * 1.25, false, z.vr);
+    if (z.maxHp > 1 && z.hp < z.maxHp) { const w = z.type === "chefao" ? 40 : 22, hy = y - (z.type === "chefao" ? 60 : 40) * spriteK(); ctx.fillStyle = "rgba(0,0,0,.6)"; ctx.fillRect(x - w / 2 - 1, hy - 1, w + 2, 6); ctx.fillStyle = z.type === "chefao" ? "#ff5a3a" : "#c9d36a"; ctx.fillRect(x - w / 2, hy, w * Math.max(0, z.hp / z.maxHp), 4); } }
   // pessoas e torre em cima do muro
   const top = SY(s.wallH * PPM);
   drawTurret(ctx, WALL_R - 6, top, -s.turretAim, s.turretMuzzle);
   const ordered = field.slice().sort((a, b) => SLOTS[a.slot][1] - SLOTS[b.slot][1]);
-  for (const p of ordered) { const [x, row] = SLOTS[p.slot]; drawSurvivor(ctx, x, top + row * -4 - 1, -p.aim, p.color, p.muzzle, ((row ? .85 : 1) + (p.joinT > 0 ? Math.sin(p.joinT * 10) * .12 : 0)) * Math.min(1.3, spriteK())); }
+  for (const p of ordered) { const [x, row] = SLOTS[p.slot]; drawSurvivor(ctx, x, top + row * -4 - 1, -p.aim, p.color, p.muzzle, ((row ? .85 : 1) + (p.joinT > 0 ? Math.sin(p.joinT * 10) * .12 : 0)) * Math.min(1.6, spriteK() * 1.25)); }
   // blocos caindo
   for (const f of s.falling) { const y = SY(f.y); ctx.fillStyle = f.owner ? f.owner.color : "#4a4f55"; ctx.strokeStyle = "#1c1f22"; ctx.lineWidth = 1.5; ctx.fillRect(4, y - PPM * C("floorM"), WALL_R - 8, PPM * C("floorM")); ctx.strokeRect(4, y - PPM * C("floorM"), WALL_R - 8, PPM * C("floorM")); }
   ctx.strokeStyle = "#ffe7a0"; ctx.lineWidth = 2;
