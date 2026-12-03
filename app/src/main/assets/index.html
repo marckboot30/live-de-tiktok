@@ -25,6 +25,8 @@
   .act:active, .chip:active { transform: scale(.95); filter: brightness(1.2); }
   .join { background: linear-gradient(#3f7f4a, #285a31); }
   .gift { background: linear-gradient(#c2652a, #8f4318); }
+  .zteam { background: linear-gradient(#9a2a20, #651812); }
+  .chip.z { background: #2a1412; color: #ffd6cf; }
   .hint { font-size: 14px; color: #8fa28f; margin: 6px 2px; }
   #chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 92px; overflow-y: auto; }
   .chip { height: 40px; padding: 0 14px; border-radius: 20px; border: 2px solid #39503d; background: #182219; color: #e3f2dc; font-size: 15px; font-weight: 700; }
@@ -61,7 +63,8 @@
     <div id="manual">
       <div class="row" style="margin-top:6px">
         <input id="name" placeholder="@ de quem entrou" maxlength="24" autocomplete="off" autocapitalize="off">
-        <button class="act join" id="joinBtn">Entrou</button>
+        <button class="act join" id="joinBtn">Defesa</button>
+        <button class="act zteam" id="zBtn">Zumbi</button>
         <button class="act gift" id="giftBtn">Presente</button>
       </div>
       <div class="hint" id="hint">Toque em Live para ligar o jogo na sua live. Sem isso, toque no nome da pessoa sempre que ela comentar.</div>
@@ -213,6 +216,11 @@ const sfx = {
   wave() { tone(220, .3, "sawtooth", .06, 110); },
   alarm() { tone(880, .12, "square", .05, 660); },
   over() { tone(300, .9, "triangle", .12, 60); },
+  zspawn() { tone(95, .35, "sawtooth", .05, 60); },
+  horde() { // som próprio do time zumbi: tambor + rugido
+    [0, 160, 320].forEach((d, i) => setTimeout(() => { tone(60, .25, "sine", .3, 35); noise(.12, .12); }, d));
+    setTimeout(() => { tone(140, .9, "sawtooth", .09, 55); tone(147, .9, "sawtooth", .07, 58); }, 420);
+  },
 };
 
 // ================= PESSOAS =================
@@ -224,7 +232,7 @@ function getPerson(user, nick) {
   let p = people.get(key);
   if (!p) {
     const name = String(nick || user).trim().replace(/^@/, "").slice(0, 20) || key;
-    p = { key, name, color: JACKETS[hashStr(key) % JACKETS.length], kills: 0, built: 0, bombs: 0, comments: 0, slot: -1, aim: 0, pending: 0, cd: 0, bombQ: 0, bombCd: 0, active: 0, bubble: null, muzzle: 0, joinT: 0 };
+    p = { key, name, color: JACKETS[hashStr(key) % JACKETS.length], team: null, reached: 0, wrecked: 0, zspawned: 0, kills: 0, built: 0, bombs: 0, comments: 0, slot: -1, aim: 0, pending: 0, cd: 0, bombQ: 0, bombCd: 0, active: 0, bubble: null, muzzle: 0, joinT: 0 };
     people.set(key, p);
   } else if (nick && nick !== p.name) p.name = String(nick).slice(0, 20);
   return p;
@@ -244,27 +252,82 @@ let nowT = 0;
 // ================= EVENTOS DA LIVE =================
 const feed = [];
 function pushFeed(txt, col) { feed.push({ txt, col, t: 4 }); if (feed.length > 3) feed.shift(); }
+// ---------- times: D = defensores (no muro), Z = time zumbi ----------
+function teamCount(t) { let n = 0; for (const p of people.values()) if (p.team === t && nowT - p.active < 300) n++; return n; }
+function parseChoice(text) {
+  const t = String(text || "").trim().toLowerCase().replace(/[!.]+$/, "");
+  if (["1", "defensor", "defender", "defesa", "time 1"].includes(t)) return "d";
+  if (["2", "zumbi", "zombie", "zumbis", "time 2"].includes(t)) return "z";
+  return null;
+}
+function setTeam(p, team, announce) {
+  if (p.team === team) return;
+  p.team = team;
+  if (team === "z") { if (p.slot >= 0) { field = field.filter(f => f !== p); p.slot = -1; } }
+  else putOnField(p);
+  renderChips();
+  if (announce) { if (team === "z") { pushFeed("@" + p.name + " virou ZUMBI", "#ff9a8a"); sfx.zspawn(); } else { pushFeed("@" + p.name + " subiu no muro", "#bfe8b0"); sfx.join(); } }
+}
+function ensureTeam(p) { if (!p.team) setTeam(p, teamCount("z") < teamCount("d") ? "z" : "d", true); }
 function onJoin(user, nick) {
   const p = getPerson(user, nick); if (!p) return;
-  const was = p.slot >= 0; putOnField(p); p.active = nowT;
-  if (!was) { pushFeed("@" + p.name + " subiu no muro", "#bfe8b0"); sfx.join(); }
+  p.active = nowT; ensureTeam(p);
+  if (p.team === "d") putOnField(p);
 }
 function onChat(user, nick, text) {
   const p = getPerson(user, nick); if (!p) return;
-  putOnField(p); p.active = nowT; p.comments++;
+  p.active = nowT;
+  const choice = parseChoice(text);
+  if (choice) { setTeam(p, choice, true); p.chose = true; return; }
+  ensureTeam(p); p.comments++;
+  if (p.team === "z") {
+    if (scene === "play" && state.zombies.filter(z => z.owner === p).length < 4) { spawnZombie(rnd() < .3 ? "corredor" : "comum", p); p.zspawned++; sfx.zspawn(); }
+    if (text) p.zbubble = { text: String(text).slice(0, 18), t: 2 };
+    return;
+  }
+  putOnField(p);
   if (text) p.bubble = { text: String(text).slice(0, 22), t: 2.2 };
   if (scene === "play") p.pending = Math.min(C("maxPending"), p.pending + 1);
 }
+// time zumbi derruba metros do topo (até sobrar 1 m)
+function wreck(m, p) {
+  const s = state, fm = C("floorM");
+  let k = Math.min(Math.round(m / fm), Math.max(0, Math.round((s.wallH - 1) / fm)));
+  const victims = new Map();
+  for (let i = 0; i < k; i++) {
+    const key = s.floors.pop(); s.wallH -= fm;
+    if (key) victims.set(key, (victims.get(key) || 0) + 1);
+    s.debris.push({ x: rr(6, WALL_R - 6), y: s.wallH * PPM + fm * PPM * .5, vx: rr(-40, 140), vy: rr(40, 160), r: rr(-3, 3), t: 1.6 });
+  }
+  s.wallH = Math.max(1, s.wallH);
+  s.shake = Math.max(s.shake, .45); s.flash = Math.max(s.flash, .12);
+  return { meters: k * fm, victims };
+}
+function spawnNamedBig(type, p) { spawnZombie(type, p); if (type === "chefao") { sfx.boss(); state.shake = .4; } }
 // andares por unidade: 1 moeda = 1 andar, 10+ = 2, 100+ = 3, 1000+ = 4, 10000+ = 5
 function floorsPer(diamonds) { return 1 + Math.floor(Math.log10(Math.max(1, +diamonds || 1))); }
 function onGift(user, nick, giftName, count, diamonds) {
   const p = getPerson(user, nick); if (!p) return;
-  putOnField(p); p.active = nowT;
+  p.active = nowT; ensureTeam(p);
   const n = Math.max(1, Math.floor(+count || 1)), dia = Math.max(1, +diamonds || 1);
   // cada unidade: 1 moeda (Rosa) = 1 m, 10+ moedas = 2 m, 100+ = 3 m, 1.000+ = 4 m, 10.000+ = 5 m
   const floors = Math.max(1, Math.min(C("maxFloorsGift"), n * floorsPer(dia)));
   const bombs = dia >= C("bombDiamonds") ? Math.min(C("maxBombsGift"), n) : 0;
   const s = state;
+  if (p.team === "z") { // o mesmo presente que sobe, derruba
+    let res = { meters: 0, victims: new Map() };
+    if (scene === "play") {
+      res = wreck(floors * C("floorM"), p); p.wrecked += res.meters;
+      if (bombs) spawnNamedBig("chefao", p); else if (dia >= 10) spawnNamedBig("gordao", p);
+    }
+    const vic = [...res.victims.entries()].sort((a, b) => b[1] - a[1])[0];
+    const vname = vic && people.get(vic[0]) ? " do @" + people.get(vic[0]).name : "";
+    s.banners.push({ txt: "@" + p.name + " (ZUMBI)", sub: (giftName || "presente") + (n > 1 ? " x" + n : "") + "  =  derrubou " + fmtM(res.meters || floors * C("floorM")) + vname + (bombs ? " + CHEFÃO" : ""), t: 2.8, zombie: true });
+    if (s.banners.length > 3) s.banners.splice(0, s.banners.length - 3);
+    sfx.horde();
+    return;
+  }
+  putOnField(p);
   if (scene === "play") {
     for (let i = 0; i < floors; i++) s.blockQ.push({ owner: p, delay: i * .12 });
     p.built += floors * C("floorM");
@@ -289,7 +352,7 @@ try { record = +localStorage.getItem("hordaAoVivo.recorde3") || 0; } catch (e) {
 function newState() {
   const w = C("startWall");
   const floors = []; for (let i = 0; i < Math.round(w / C("floorM")); i++) floors.push(null);
-  return { t: 0, wallH: w, camH: w, floors, pileH: 0, body: [], blockQ: [], falling: [],
+  return { t: 0, wallH: w, camH: w, floors, pileH: 0, body: [], blockQ: [], falling: [], debris: [],
     wave: 1, waveT: -C("calmTime"), spawnT: 0, turretT: 0, turretAim: 0, turretMuzzle: 0,
     zombies: [], bullets: [], bombs: [], parts: [], rings: [], floats: [], banners: [],
     kills: 0, flash: 0, shake: 0, alarmT: 0, newRecord: false };
@@ -298,18 +361,18 @@ let scene = params.get("scene") === "figures" ? "figures" : "title";
 state = newState();
 function startGame() {
   ensureAudio(); state = newState(); scene = "play";
-  for (const p of people.values()) { p.kills = 0; p.built = 0; p.bombs = 0; p.pending = 0; p.bombQ = 0; }
+  for (const p of people.values()) { p.kills = 0; p.built = 0; p.bombs = 0; p.pending = 0; p.bombQ = 0; p.reached = 0; p.wrecked = 0; p.zspawned = 0; }
   state.banners.push({ txt: "ONDA 1", sub: "comente pra atirar · presente sobe o muro", t: 2.4, wave: true });
 }
 const wallPx = () => state.wallH * PPM;
 const pilePx = () => state.pileH * PPM;
 // altura da superfície da pilha (px) na posição x
 function surface(x) { return Math.max(0, pilePx() - Math.max(0, x - WALL_R) / SLOPE * PPM); }
-function spawnZombie(type) {
+function spawnZombie(type, owner) {
   const T = ZTYPES[type];
   const hp = type === "chefao" ? T.hp + state.wave * 2 : T.hp;
   state.zombies.push({ type, x: viewW() + 20 + rr(0, 30), hp, maxHp: hp, incoming: 0, speed: T.speed * rr(.9, 1.1),
-    phase: rnd() * 6, hit: 0, lastBy: null, climb: 0, vr: Math.floor(rnd() * 5) });
+    phase: rnd() * 6, hit: 0, lastBy: null, climb: 0, vr: Math.floor(rnd() * 5), owner: owner || null });
 }
 function waveType() {
   const w = state.wave, r = rnd();
@@ -317,7 +380,8 @@ function waveType() {
   if (w >= 2 && r < .4) return "corredor";
   return "comum";
 }
-function spawnInterval() { return Math.max(C("spawnMin"), C("spawnStart") * Math.pow(C("spawnFactor"), state.wave - 1)); }
+function activeZ() { let n = 0; for (const p of people.values()) if (p.team === "z" && nowT - p.active < 30) n++; return n; }
+function spawnInterval() { return Math.max(C("spawnMin"), C("spawnStart") * Math.pow(C("spawnFactor"), state.wave - 1)) * (1 + .3 * Math.min(6, activeZ())); }
 // posição de um zumbi andando (px de mundo)
 function zPos(z) { return [z.x, surface(z.x) + 0]; }
 function crest() { return [WALL_R + 8, Math.max(4, pilePx() - 6)]; }
@@ -364,6 +428,9 @@ function update(dt) {
   const bottomM = Math.max(0, s.pileH - 3);              // mostra do topo até um pouco abaixo da crista da horda
   const zWant = Math.max(.45, Math.min(1, (H - 84 - TOPY) / ((s.camH - bottomM) * PPM + 8)));
   camZ += (zWant - camZ) * Math.min(1, dt * 4);
+  // muro baixo: desce o muro pra perto da legenda, sem sobrar chão vazio
+  const yWant = Math.max(TOPY, H - 96 - (camY - bottomM * PPM) * camZ);
+  camTop += (yWant - camTop) * Math.min(1, dt * 4);
   if (scene !== "play") return;
   s.t += dt;
   // ondas
@@ -384,12 +451,15 @@ function update(dt) {
   for (const f of s.falling) {
     f.vy -= 1400 * dt; f.y += f.vy * dt;
     if (f.y <= wallPx()) {
-      f.done = true; s.wallH += C("floorM"); s.floors.push(f.owner ? f.owner.key : null);
+      f.done = true; s.wallH += C("floorM"); s.floors.push(f.owner ? f.owner.key : null); s.maxWall = Math.max(s.maxWall || 0, s.wallH);
       s.shake = Math.max(s.shake, .12); sfx.build();
       for (let i = 0; i < 6; i++) s.parts.push({ x: rr(10, WALL_R - 10), y: wallPx(), vx: rr(-60, 60), vy: rr(20, 90), t: rr(.3, .6), col: "#b9ad8c", sz: 2.5 });
     }
   }
   s.falling = s.falling.filter(f => !f.done);
+  for (const d of s.debris) { d.vy -= 600 * dt; d.x += d.vx * dt; d.y += d.vy * dt; d.t -= dt; }
+  s.debris = s.debris.filter(d => d.t > 0);
+  for (const p of people.values()) if (p.zbubble) { p.zbubble.t -= dt; if (p.zbubble.t <= 0) p.zbubble = null; }
   // quem comentou atira
   const topY = wallPx();
   for (const p of field) {
@@ -448,7 +518,7 @@ function update(dt) {
   for (const z of s.zombies) {
     z.phase += dt * (z.speed / 5); if (z.hit > 0) z.hit -= dt;
     z.x -= z.speed * dt / Math.max(.5, camZ); // longe da câmera anda mais rápido pra não demorar
-    if (z.x <= WALL_R + 2 && z.hp > 0) { z.joined = true; s.pileH += ZTYPES[z.type].mass * (1 + Math.max(0, s.wallH - s.pileH - C("safeGap")) / C("catchUp")); addBody(z.type); addBody(rnd() < .5 ? "comum" : z.type); if (z.type === "chefao") { addBody("chefao"); s.shake = .3; } }
+    if (z.x <= WALL_R + 2 && z.hp > 0) { z.joined = true; if (z.owner) { z.owner.reached++; pushFeed("@" + z.owner.name + " chegou no muro!", "#ff9a8a"); } s.pileH += ZTYPES[z.type].mass * (1 + Math.max(0, s.wallH - s.pileH - C("safeGap")) / C("catchUp")); addBody(z.type); addBody(rnd() < .5 ? "comum" : z.type); if (z.type === "chefao") { addBody("chefao"); s.shake = .3; } }
   }
   for (const z of s.zombies) if (z.hp <= 0 && !z.joined) {
     s.kills++;
@@ -618,7 +688,7 @@ function tag(g, s, x, y, col, bg, avoid) {
   if (avoid) {
     let tries = 0;
     while (tries++ < 12 && placed.some(r => bx < r.x + r.w && bx + w > r.x && y - 10 < r.y + 21 && y + 11 > r.y)) y -= 22;
-    if (y < 124) return;
+    if (y < 152) return;
     placed.push({ x: bx, y: y - 10, w });
   }
   g.fillStyle = bg || "rgba(0,0,0,.72)"; rrect(g, bx, y - 10, w, 20, 6); g.fill();
@@ -627,13 +697,13 @@ function tag(g, s, x, y, col, bg, avoid) {
 function topBy(key, n) { return [...people.values()].filter(p => p[key] > 0).sort((a, b) => b[key] - a[key]).slice(0, n); }
 
 // câmera: afasta (zoom) conforme o muro cresce, pra ver o topo e o chão juntos
-let camY = 0, camZ = 1;
+let camY = 0, camZ = 1, camTop = TOPY;
 const SY = wy => -wy;                                   // dentro do desenho do mundo (já transformado)
-const toS = (x, wy) => [x * camZ, TOPY + (camY - wy) * camZ]; // mundo -> tela
+const toS = (x, wy) => [x * camZ, camTop + (camY - wy) * camZ]; // mundo -> tela
 const viewW = () => W / camZ;
 const spriteK = () => Math.min(1.7, 1 / Math.sqrt(camZ)); // bonecos ficam maiores quando a câmera afasta
 
-const visLow = () => Math.max(0, camY - (H - TOPY) / camZ);   // menor altura visível (px de mundo)
+const visLow = () => Math.max(0, camY - (H - camTop) / camZ);   // menor altura visível (px de mundo)
 function drawWall(g, s) {
   const fm = C("floorM") * PPM, n = s.floors.length;
   const top = SY(s.wallH * PPM), base = SY(visLow());
@@ -664,13 +734,13 @@ function drawWallLabels(g, s) {
       const [, ya] = toS(0, (j + 1) * fm), [, yb] = toS(0, i * fm), h = yb - ya;
       const label = "@" + p.name + ((j - i + 1) > 1 ? " +" + fmtM((j - i + 1) * C("floorM")) : "");
       const ly = Math.max(ya + 9, Math.min(yb - 9, (ya + yb) / 2));
-      if (h >= 16 && ly > TOPY - 4 && ly < H - 64) { txt(g, clip(g, label, 150, 14), 10, ly, 14, "#f2ead2", "left", 800); nameYs.push(ly); }
+      if (h >= 16 && ly > camTop - 4 && ly < H - 64) { txt(g, clip(g, label, 150, 14), 10, ly, 14, "#f2ead2", "left", 800); nameYs.push(ly); }
     }
     i = j + 1;
   }
   const pxM = PPM * camZ, stepM = pxM * 5 >= 34 ? 5 : pxM * 10 >= 34 ? 10 : 20;
   for (let m = stepM; m <= s.wallH + .01; m += stepM) {
-    const [, y] = toS(0, m * PPM); if (y > H - 64 || y < TOPY - 4 || nameYs.some(v => Math.abs(v - y) < 16)) continue;
+    const [, y] = toS(0, m * PPM); if (y > H - 64 || y < camTop - 4 || nameYs.some(v => Math.abs(v - y) < 16)) continue;
     g.fillStyle = "#e5483b"; g.fillRect(WALL_R * camZ - 8, y - 1, 8, 2);
     txt(g, m + " m", WALL_R * camZ + 4, y, 14, "#ffb3a8", "left", 800);
   }
@@ -707,11 +777,18 @@ function drawHUD(g, s) {
   const l2 = "MURO: " + (tb.length ? tb.map((p, i) => (i + 1) + ". @" + p.name + " +" + fmtM(p.built)).join("   ") : "presente sobe o muro!");
   txt(g, clip(g, l1, 330, 14), 16, 75, 14, "#ffe7a0", "left", 800);
   txt(g, clip(g, l2, 330, 14), 16, 95, 14, "#ffc07a", "left", 800);
+  // placar dos times
+  const nd = teamCount("d"), nz = teamCount("z"), tot = Math.max(1, nd + nz), fd = (nd + nz) ? nd / tot : .5;
+  g.fillStyle = "rgba(0,0,0,.6)"; rrect(g, 8, 112, 344, 28, 8); g.fill();
+  g.fillStyle = "#2f6a9a"; g.fillRect(12, 116, 336 * fd, 20); g.fillStyle = "#8a2a20"; g.fillRect(12 + 336 * fd, 116, 336 * (1 - fd), 20);
+  txt(g, "DEFESA " + nd, 18, 126, 14, "#dcefff", "left", 900);
+  txt(g, nz + " ZUMBIS", 342, 126, 14, "#ffd6cf", "right", 900);
   let y = H - 74;
   for (const f of feed.slice().reverse()) { g.globalAlpha = Math.min(1, f.t * 2); tag(g, f.txt, 250, y, f.col); g.globalAlpha = 1; y -= 22; }
   g.fillStyle = "rgba(0,0,0,.68)"; rrect(g, 8, H - 58, 344, 50, 8); g.fill();
-  txt(g, "COMENTE = SEU SOBREVIVENTE ATIRA", 180, H - 42, 15, "#bfe39a", "center", 900);
-  txt(g, "PRESENTE = O MURO SOBE COM SEU NOME", 180, H - 21, fitText(g, "PRESENTE = O MURO SOBE COM SEU NOME", 330, 15, 900), "#ffc07a", "center", 900);
+  const L1 = "COMENTE 1 = DEFENDER   ·   2 = VIRAR ZUMBI", L2 = "PRESENTE: defesa SOBE o muro · zumbi DERRUBA";
+  txt(g, L1, 180, H - 42, fitText(g, L1, 334, 15, 900), "#e9e4d4", "center", 900);
+  txt(g, L2, 180, H - 21, fitText(g, L2, 334, 15, 900), "#ffc07a", "center", 900);
 }
 function drawBanners(g, s) {
   let y = 300;
@@ -719,9 +796,9 @@ function drawBanners(g, s) {
     const life = b.wave ? 2.4 : 2.6;
     g.globalAlpha = Math.max(0, Math.min(1, b.t * 3, (life - b.t) * 6 + .2));
     const h = 52, slide = (1 - Math.min(1, (life - b.t) * 5)) * 40;
-    g.fillStyle = b.wave ? "rgba(90,30,20,.92)" : b.big ? "rgba(140,40,10,.94)" : "rgba(120,80,10,.92)";
+    g.fillStyle = b.zombie ? "rgba(120,15,15,.95)" : b.wave ? "rgba(90,30,20,.92)" : b.big ? "rgba(140,40,10,.94)" : "rgba(30,80,40,.94)";
     rrect(g, 14 + slide, y, 332, h, 10); g.fill();
-    g.strokeStyle = b.wave ? "#ff8c5a" : "#ffc35a"; g.lineWidth = 2; g.stroke();
+    g.strokeStyle = b.zombie ? "#ff5a4a" : b.wave ? "#ff8c5a" : "#ffc35a"; g.lineWidth = 2; g.stroke();
     txt(g, b.txt, 180 + slide, y + 18, fitText(g, b.txt, 300, 22, 900), "#ffffff", "center", 900);
     txt(g, b.sub, 180 + slide, y + 38, fitText(g, b.sub, 316, 14), "#ffe9c8", "center", 800);
     g.globalAlpha = 1; y += h + 6;
@@ -733,33 +810,33 @@ function drawTitle(g, t) {
   txt(g, "HORDA", 180, 120, 54, "#9fd35a", "center", 900);
   txt(g, "AO VIVO", 180, 168, 40, "#ff9a3c", "center", 900);
   const lines = [
-    ["Quem entra na live sobe no muro.", "#e9e4d4"],
-    ["Cada comentário = um tiro na horda.", "#bfe39a"],
-    ["Rosa = +1 m no muro. Presente maior sobe mais.", "#ffc07a"],
-    ["Presente caro ainda solta bomba!", "#ffc07a"],
-    ["Se a horda passar o muro, acabou.", "#cfd8c8"],
+    ["Comente 1 = DEFENDER o muro.  2 = virar ZUMBI.", "#e9e4d4"],
+    ["Defensor: comentário = tiro, Rosa = +1 m no muro.", "#bfe39a"],
+    ["Zumbi: comentário = zumbi com seu nome.", "#ff9a8a"],
+    ["Zumbi: Rosa = derruba 1 m do muro!", "#ff9a8a"],
+    ["Se a horda passar o muro, o time zumbi vence.", "#cfd8c8"],
   ];
   lines.forEach((l, i) => txt(g, l[0], 180, 226 + i * 28, fitText(g, l[0], 336, 15, 700), l[1], "center", 700));
   g.globalAlpha = .75 + Math.sin(t * 4) * .25; txt(g, "TOQUE AQUI PARA COMEÇAR", 180, 400, 19, "#ffd38a", "center", 900); g.globalAlpha = 1;
-  txt(g, field.length + " sobreviventes no muro", 180, 430, 14, "#b8c4b0", "center", 700);
+  txt(g, teamCount("d") + " defensores  ·  " + teamCount("z") + " zumbis", 180, 430, 14, "#b8c4b0", "center", 700);
   if (record > 0) txt(g, "Recorde: " + fmtTime(record), 180, 452, 14, "#b8c4b0", "center", 700);
 }
 function drawOver(g, s) {
-  overlay(g, .82);
-  txt(g, "A HORDA PASSOU O MURO", 180, 78, fitText(g, "A HORDA PASSOU O MURO", 340, 26, 900), "#ff6a4a", "center", 900);
-  txt(g, "Aguentaram " + fmtTime(s.t) + " · onda " + s.wave, 180, 114, 19, "#fff4d6", "center", 900);
-  txt(g, "Muro final: " + fmtM(s.wallH) + (s.newRecord ? " · NOVO RECORDE!" : ""), 180, 140, 15, s.newRecord ? "#ffd84a" : "#b8c4b0", "center", 900);
-  g.fillStyle = "rgba(40,60,30,.88)"; rrect(g, 20, 160, 320, 168, 10); g.fill();
-  txt(g, "QUEM MAIS ABATEU", 180, 178, 15, "#e8ffd2", "center", 900);
-  const tk = topBy("kills", 5);
-  if (!tk.length) txt(g, "ninguém comentou", 180, 244, 15, "#cfd8c8", "center", 700);
-  tk.forEach((p, i) => { const l = (i + 1) + ". @" + p.name + "  " + p.kills + " abates"; txt(g, l, 180, 204 + i * 25, fitText(g, l, 300, i === 0 ? 19 : 16), i === 0 ? "#ffe08a" : "#fff", "center", 800); });
-  g.fillStyle = "rgba(100,55,15,.9)"; rrect(g, 20, 338, 320, 118, 10); g.fill();
-  txt(g, "QUEM MAIS SUBIU O MURO", 180, 356, 15, "#ffe0b8", "center", 900);
-  const tb = topBy("built", 3);
-  if (!tb.length) txt(g, "nenhum presente nessa partida", 180, 398, 14, "#e8d6c0", "center", 700);
-  tb.forEach((p, i) => { const l = (i + 1) + ". @" + p.name + "  +" + fmtM(p.built); txt(g, l, 180, 382 + i * 24, fitText(g, l, 300, i === 0 ? 18 : 15), i === 0 ? "#ffe08a" : "#fff", "center", 800); });
-  txt(g, "TOQUE PARA JOGAR DE NOVO", 180, 492, 18, "#ffd38a", "center", 900);
+  overlay(g, .84);
+  txt(g, "TIME ZUMBI VENCEU!", 180, 64, 28, "#ff6a4a", "center", 900);
+  txt(g, "A defesa aguentou " + fmtTime(s.t) + " · onda " + s.wave, 180, 98, fitText(g, "A defesa aguentou 00:00 · onda 00", 330, 17, 900), "#fff4d6", "center", 900);
+  txt(g, "Muro mais alto: " + fmtM(s.maxWall || s.wallH) + (s.newRecord ? " · NOVO RECORDE!" : ""), 180, 122, 14, s.newRecord ? "#ffd84a" : "#b8c4b0", "center", 800);
+  const box = (y, h, bg, title, tcol, list, fmt, empty) => {
+    g.fillStyle = bg; rrect(g, 20, y, 320, h, 10); g.fill();
+    txt(g, title, 180, y + 17, 15, tcol, "center", 900);
+    if (!list.length) txt(g, empty, 180, y + h / 2 + 8, 14, "#dcd6c8", "center", 700);
+    list.forEach((p, i) => { const l = (i + 1) + ". @" + p.name + "  " + fmt(p); txt(g, l, 180, y + 41 + i * 23, fitText(g, l, 300, i === 0 ? 17 : 15), i === 0 ? "#ffe08a" : "#fff", "center", 800); });
+  };
+  box(140, 108, "rgba(30,70,110,.9)", "DEFESA: QUEM MAIS ABATEU", "#dcefff", topBy("kills", 3), p => p.kills + " abates", "ninguém atirou");
+  box(256, 84, "rgba(110,70,15,.9)", "DEFESA: QUEM MAIS SUBIU O MURO", "#ffe0b8", topBy("built", 2), p => "+" + fmtM(p.built), "nenhum presente da defesa");
+  const zl = [...people.values()].filter(p => p.team === "z" && (p.wrecked > 0 || p.reached > 0)).sort((a, b) => (b.wrecked * 3 + b.reached) - (a.wrecked * 3 + a.reached)).slice(0, 3);
+  box(348, 108, "rgba(120,20,15,.9)", "MELHORES ZUMBIS", "#ffd6cf", zl, p => (p.wrecked ? "derrubou " + fmtM(p.wrecked) + " · " : "") + p.reached + " no muro", "o time zumbi não atacou");
+  txt(g, "TOQUE PARA JOGAR DE NOVO", 180, 486, 18, "#ffd38a", "center", 900);
 }
 function drawFigures(g, t) {
   g.drawImage(sky, 0, 0, W, H); overlay(g, .4);
@@ -781,7 +858,7 @@ function render(now) {
   ctx.drawImage(sky, 0, 0, W, H);
   ctx.save();
   if (s.shake > 0) ctx.translate(rr(-4, 4) * s.shake * 2, rr(-4, 4) * s.shake * 2);
-  ctx.translate(0, TOPY + camY * camZ); ctx.scale(camZ, camZ);
+  ctx.translate(0, camTop + camY * camZ); ctx.scale(camZ, camZ);
   if (visLow() <= 0) { ctx.fillStyle = "#151a12"; ctx.fillRect(0, 0, viewW(), H / camZ); ctx.fillStyle = "#23301f"; ctx.fillRect(0, 0, viewW(), 3); }
   drawWall(ctx, s);
   drawPile(ctx, s, t);
@@ -792,6 +869,8 @@ function render(now) {
   drawTurret(ctx, WALL_R - 6, top, -s.turretAim, s.turretMuzzle);
   const ordered = field.slice().sort((a, b) => SLOTS[a.slot][1] - SLOTS[b.slot][1]);
   for (const p of ordered) { const [x, row] = SLOTS[p.slot]; drawSurvivor(ctx, x, top + row * -4 - 1, -p.aim, p.color, p.muzzle, ((row ? .85 : 1) + (p.joinT > 0 ? Math.sin(p.joinT * 10) * .12 : 0)) * Math.min(1.6, spriteK() * 1.25)); }
+  for (const d of s.debris) { ctx.save(); ctx.translate(d.x, SY(d.y)); ctx.rotate(d.r * d.t); ctx.globalAlpha = Math.min(1, d.t); ctx.fillStyle = "#4a4f55"; ctx.strokeStyle = "#1c1f22"; ctx.lineWidth = 1.2; ctx.fillRect(-9, -5, 18, 10); ctx.strokeRect(-9, -5, 18, 10); ctx.restore(); }
+  ctx.globalAlpha = 1;
   // blocos caindo
   for (const f of s.falling) { const y = SY(f.y); ctx.fillStyle = f.owner ? f.owner.color : "#4a4f55"; ctx.strokeStyle = "#1c1f22"; ctx.lineWidth = 1.5; ctx.fillRect(4, y - PPM * C("floorM"), WALL_R - 8, PPM * C("floorM")); ctx.strokeRect(4, y - PPM * C("floorM"), WALL_R - 8, PPM * C("floorM")); }
   ctx.strokeStyle = "#ffe7a0"; ctx.lineWidth = 2;
@@ -812,6 +891,13 @@ function render(now) {
   const topS = toS(0, s.wallH * PPM)[1];
   if (toS(0, s.pileH * PPM)[1] > H - 70 && scene === "play") txt(ctx, "horda " + fmtM(s.wallH - s.pileH) + " abaixo do topo", 236, H - 76, 14, "#bfe39a", "center", 800);
   placed = [];
+  const named = s.zombies.filter(z => z.owner).sort((a, b) => a.x - b.x).slice(0, 8);
+  for (const z of named) {
+    const [zx, zy] = toS(z.x, zPos(z)[1] + (z.type === "chefao" ? 64 : z.type === "gordao" ? 46 : 40) * spriteK());
+    if (zx > W + 20 || zy < 150 || zy > H - 60) continue;
+    const lab = z.owner.zbubble && z.owner.zbubble.t > 0 ? "@" + z.owner.name + ": " + z.owner.zbubble.text : "@" + z.owner.name;
+    tag(ctx, lab, zx, zy, "#ffd6cf", "rgba(110,20,15,.88)", true);
+  }
   const talk = field.filter(p => p.bubble || p.joinT > 0 || p.pending > 0 || p.bombQ > 0).sort((a, b) => SLOTS[a.slot][0] - SLOTS[b.slot][0]);
   for (const p of talk) {
     const x = SLOTS[p.slot][0];
@@ -835,18 +921,21 @@ let lastChip = null;
 function renderChips() {
   const box = document.getElementById("chips"); if (!box) return;
   box.innerHTML = "";
-  const list = field.slice().sort((a, b) => a.name.localeCompare(b.name));
+  const zs = [...people.values()].filter(p => p.team === "z" && nowT - p.active < 300);
+  const list = field.slice().sort((a, b) => a.name.localeCompare(b.name)).concat(zs.sort((a, b) => a.name.localeCompare(b.name)));
   for (const p of list) {
-    const b = document.createElement("button"); b.className = "chip" + (lastChip === p.key ? " sel" : ""); b.textContent = "@" + p.name;
+    const b = document.createElement("button"); b.className = "chip" + (p.team === "z" ? " z" : "") + (lastChip === p.key ? " sel" : ""); b.textContent = (p.team === "z" ? "Z @" : "@") + p.name;
     b.style.borderColor = lastChip === p.key ? "#d98b2b" : p.color;
     b.onclick = () => { ensureAudio(); if (scene === "paused") scene = "play"; lastChip = p.key; onChat(p.key, p.name, ""); renderChips(); };
     box.appendChild(b);
   }
 }
-document.getElementById("joinBtn").onclick = () => {
+function manualJoin(team) {
   ensureAudio(); const n = nameInput.value.trim(); if (!n) { nameInput.focus(); return; }
-  onJoin(n, n); lastChip = keyOf(n); nameInput.value = ""; renderChips();
-};
+  const p = getPerson(n, n); p.active = nowT; setTeam(p, team, true); lastChip = p.key; nameInput.value = ""; renderChips();
+}
+document.getElementById("joinBtn").onclick = () => manualJoin("d");
+document.getElementById("zBtn").onclick = () => manualJoin("z");
 document.getElementById("giftBtn").onclick = () => {
   ensureAudio(); const n = nameInput.value.trim();
   const p = n ? getPerson(n, n) : (lastChip && people.get(lastChip));
@@ -854,7 +943,7 @@ document.getElementById("giftBtn").onclick = () => {
   if (scene === "paused") scene = "play";
   onGift(p.key, p.name, "presente", 1); lastChip = p.key; nameInput.value = ""; renderChips();
 };
-nameInput.addEventListener("keydown", e => { if (e.key === "Enter") document.getElementById("joinBtn").click(); });
+nameInput.addEventListener("keydown", e => { if (e.key === "Enter") manualJoin("d"); });
 document.getElementById("pauseBtn").onclick = () => { ensureAudio(); togglePause(); };
 const muteBtn = document.getElementById("muteBtn");
 function updMute() { muteBtn.textContent = muted ? "Mudo" : "Som"; muteBtn.style.opacity = muted ? .55 : 1; }
@@ -964,6 +1053,7 @@ function simulate() {
   simT = setInterval(() => {
     const u = FAKE[Math.floor(rnd() * FAKE.length)], user = { uniqueId: u, nickname: u }, r = rnd();
     if (r < .12) onEulerMsg({ type: "WebcastMemberMessage", data: { user } });
+    else if (r < .17) onEulerMsg({ type: "WebcastChatMessage", data: { user, comment: rnd() < .45 ? "2" : "1" } });
     else if (r < .97) onEulerMsg({ type: "WebcastChatMessage", data: { user, comment: ["bora!", "atira!", "kkkk", "vai vai", "salva a base"][i % 5] } });
     else if (r < .995) onEulerMsg({ type: "WebcastGiftMessage", data: { user, giftId: 5655, groupId: "t" + i, repeatCount: 3, repeatEnd: 1, giftDetails: { giftName: "Rosa", giftType: 1, diamondCount: 1 } } });
     else onEulerMsg({ type: "WebcastGiftMessage", data: { user, giftId: 6, groupId: "t" + i, repeatCount: 1, repeatEnd: 1, giftDetails: { giftName: "Leão", giftType: 2, diamondCount: 29999 } } });
